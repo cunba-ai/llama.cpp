@@ -118,7 +118,7 @@
 - **THEN** 立即在本规范中记录该定案并随当前任务提交
 
 ### Requirement: macOS arm64 产物约定（批次 ci-mac-arm64 定案）
-`build-combined-backends.yml` 的 macOS arm64 产物 SHALL 以 Metal 为唯一 GPU 后端静态链接（`GGML_METAL=ON`、`GGML_METAL_EMBED_LIBRARY=ON`，不设 `BUILD_SHARED_LIBS` / `GGML_BACKEND_DL`），runner 为 `macos-latest`，`CMAKE_OSX_DEPLOYMENT_TARGET=13.3`，产物名 `llama-metal-macos-arm64.zip`，由 `metal-macos-arm64` 任务产出并列入三个 publish 任务的 `needs`；该任务首期 SHALL 为 `continue-on-error: true`，稳定后再改为阻塞。不做 macOS Vulkan（MoltenVK）与 Intel x64 macOS。
+`build-combined-backends.yml` 的 macOS arm64 产物 SHALL 以 Metal 为唯一 GPU 后端、shared 构建（`GGML_METAL_EMBED_LIBRARY=ON`、`CMAKE_INSTALL_RPATH='@loader_path'`、`CMAKE_BUILD_WITH_INSTALL_RPATH=ON`，不设 `GGML_BACKEND_DL`；不得用 `BUILD_SHARED_LIBS=OFF`，静态下 ggml-rpc 的 Apple RDMA 弱链接符号无法解析），runner 为 `macos-latest`，`CMAKE_OSX_DEPLOYMENT_TARGET=13.3`，产物名 `llama-metal-macos-arm64.zip`，由 `metal-macos-arm64` 任务产出并列入三个 publish 任务的 `needs`；该任务首期 SHALL 为 `continue-on-error: true`，稳定后再改为阻塞。`miaosoft/scripts/install/test-install.sh` SHALL 由阻塞任务 `install-script-test` 运行并同样列入三个 publish 任务的 `needs`。不做 macOS Vulkan（MoltenVK）与 Intel x64 macOS。
 
 #### Scenario: push master 触发构建
 - **WHEN** build-combined-backends.yml 被触发且不是 schedule / touch-only
@@ -127,6 +127,10 @@
 #### Scenario: mac 腿失败
 - **WHEN** `metal-macos-arm64` 失败
 - **THEN** publish-oss / publish-hf / publish-modelscope 照常发布其余产物
+
+#### Scenario: install.sh 回归测试失败
+- **WHEN** `install-script-test` 里的 `miaosoft/scripts/install/test-install.sh` 失败
+- **THEN** 三个 publish 任务不运行，不发布带坏脚本的产物
 
 ### Requirement: install.sh 跨平台安装路径（批次 ci-mac-arm64 定案）
 `miaosoft/scripts/install/install.sh` SHALL 按 `uname -s` 区分安装目录：Darwin 为 `{PREFIX}/engine/llama-cpp-macos/{gpu_vendor}/{version}`，其余为 `{PREFIX}/engine/llama-cpp-linux/{gpu_vendor}/{version}`；环境变量写入路径 `{PREFIX}/env/llama/{gpu_vendor}/` 不区分 OS。

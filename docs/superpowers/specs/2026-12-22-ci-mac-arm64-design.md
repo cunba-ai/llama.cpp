@@ -46,11 +46,15 @@ Apple Silicon 机器拿不到引擎。
   `if` 与其他构建腿相同（排除 schedule / touch-only）。
 - `continue-on-error: true`：首期非阻塞，mac 腿失败不拖累另外 6 个产物发布；
   稳定后改为阻塞。
-- 步骤: Clone（fetch-depth 0） -> ccache（key `combined-macos-latest-metal`，2G）
+- 步骤: Clone（浅克隆，BUILD_NUMBER / COMMIT 显式传入，不需要全量历史）
+  -> Test install script -> ccache（key `combined-macos-latest-metal`，2G）
   -> Compute version（与其他腿相同） -> Build -> Pack -> Upload。
 - Build 对齐上游 `release.yml` macos-cpu arm64 腿:
-  - 静态链接（不设 `BUILD_SHARED_LIBS` / `GGML_BACKEND_DL`），单后端无需 DL。
-  - `-DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON`（shader 内嵌进二进制，分发不依赖源码目录）。
+  - shared 构建（CMake 在 macOS 默认 shared），`CMAKE_INSTALL_RPATH='@loader_path'` +
+    `CMAKE_BUILD_WITH_INSTALL_RPATH=ON`，dylib 与可执行文件同目录即可加载；不设 `GGML_BACKEND_DL`，单后端无需 DL。
+    不走静态：`BUILD_SHARED_LIBS=OFF` 时 ggml-rpc 的 Apple RDMA 弱链接符号无法解析
+    （ggml/src/ggml-rpc/CMakeLists.txt:39-43），上游 macos-cpu 腿同样是 shared。
+  - `-DGGML_METAL_EMBED_LIBRARY=ON`（shader 内嵌进二进制，分发不依赖源码目录；`GGML_METAL` 在 Apple 上默认 ON，不显式传）。
   - `-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3`（macOS Ventura 13.3+ 可运行）。
   - `-DCMAKE_BUILD_TYPE=Release`、`LLAMA_BUILD_NUMBER` / `LLAMA_BUILD_COMMIT`、现有 `CMAKE_ARGS`。
   - 目标 `llama-cli llama-server ggml-rpc-server`，`-j $(sysctl -n hw.logicalcpu)`。
@@ -63,9 +67,15 @@ Apple Silicon 机器拿不到引擎。
   restore-keys 前缀 `ccache-combined-macos-latest-metal-`。
 - 必须在本 workflow 内（跨 workflow restore 不到缓存，见文件头注释）。
 
+### 2b. install 脚本回归测试 `install-script-test`
+
+- ubuntu-22.04，运行 `miaosoft/scripts/install/test-install.sh`（mock `uname` 分别走 Darwin / Linux 分支）。
+- 阻塞型，列入三个 publish 的 `needs`：所有产物都打包 install.sh，脚本坏了不该发。
+- mac 腿 Clone 后也跑一遍（真实 Darwin + bash 3.2）。
+
 ### 3. 发布
 
-- publish-oss / publish-hf / publish-modelscope 的 `needs` 加 `metal-macos-arm64`。
+- publish-oss / publish-hf / publish-modelscope 的 `needs` 加 `metal-macos-arm64` 与 `install-script-test`。
 - 下载用 `merge-multiple` + `*.zip` 通配，mac 包自动纳入；manifest / sha256 不改。
 
 ### 4. 触发路径
@@ -85,7 +95,7 @@ Apple Silicon 机器拿不到引擎。
 ## 验证
 
 - YAML 可解析（PyYAML），可装则跑 actionlint。
-- Git Bash 下 mock `uname` 分别走 Darwin / Linux 分支，检查安装目录与复制结果。
+- Git Bash 下 mock `uname` 分别走 Darwin / Linux 分支，检查安装目录与复制结果；CI 由阻塞任务 `install-script-test` 跑同一脚本。
 - `git diff --check` 无空白错误。
 - 真实构建结果以 push 后 GitHub Actions 运行为准。
 

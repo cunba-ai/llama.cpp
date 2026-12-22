@@ -1,12 +1,15 @@
 name: Build combined backends
 
-# Builds 6 combined-backend deliverables, each combining ONE GPU vendor backend
-# with Vulkan in a single binary (GGML_BACKEND_DL=ON). Replaces the oversized
-# GitLab AIO build (CUDA+HIP+Vulkan in one archive) with smaller per-vendor
-# archives: cuda+vulkan / hip+vulkan / sycl+vulkan, on Windows and Ubuntu.
+# Builds 7 deliverables: 6 combined-backend archives, each combining ONE GPU
+# vendor backend with Vulkan in a single binary (GGML_BACKEND_DL=ON), plus a
+# Metal build for macOS arm64 (no Vulkan: MoltenVK adds nothing over Metal
+# on Apple Silicon). Replaces the oversized GitLab AIO build
+# (CUDA+HIP+Vulkan in one archive) with smaller per-vendor archives:
+# cuda+vulkan / hip+vulkan / sycl+vulkan, on Windows and Ubuntu.
 #
 # CUDA+Vulkan must pass; HIP+Vulkan and SYCL+Vulkan are continue-on-error
 # (untested upstream: Vulkan sources compiled under ROCm-clang / icpx).
+# Metal (macOS arm64) is continue-on-error until its first green run.
 #
 # Note: no ccache-clear step. Unlike release.yml (which clears caches for clean
 # release runs), we KEEP ccache + toolchain caches across runs so iteration is
@@ -53,7 +56,8 @@ on:
       '**/*.cu',
       '**/*.cuh',
       '**/*.comp',
-      '**/*.glsl'
+      '**/*.glsl',
+      'ggml/src/ggml-metal/**'
     ]
 
 permissions:
@@ -172,6 +176,21 @@ jobs:
           path: cache-touch
           key: keepalive-${{ github.run_id }}
           restore-keys: ccache-combined-ubuntu-24.04-sycl-
+
+  cache-keepalive-mac:
+    if: github.event_name == 'schedule' || inputs.touch-only == true
+    runs-on: macos-latest
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+
+      - name: ccache combined-macos-latest-metal
+        continue-on-error: true
+        uses: actions/cache/restore@v5
+        with:
+          path: cache-touch
+          key: keepalive-${{ github.run_id }}
+          restore-keys: ccache-combined-macos-latest-metal-
 
   # ============================================================
   #  CI images (GHCR) - bake the Linux legs' runtime installs
@@ -941,6 +960,80 @@ jobs:
           name: llama-sycl-vulkan-ubuntu-x64.zip
 
   # ============================================================
+  #  install.sh regression test (mocked uname, both OS branches).
+  #  Blocking: every archive bundles install.sh, a broken script
+  #  must not ship.
+  # ============================================================
+  install-script-test:
+    if: github.event_name != 'schedule' && inputs.touch-only != true
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+
+      - name: Test install script
+        run: bash miaosoft/scripts/install/test-install.sh
+
+  # ============================================================
+  #  Metal (Apple Silicon) - shared build like upstream release.yml
+  #  macos-cpu arm64 leg: Metal shaders embedded, dylibs resolved via
+  #  @loader_path. No Vulkan (MoltenVK) and no BACKEND_DL: single
+  #  backend, nothing to gain. Non-blocking until the first green run.
+  #  macos-latest floats with GitHub's arm64 image: a repoint costs
+  #  one cold ccache build, nothing else.
+  # ============================================================
+  metal-macos-arm64:
+    if: github.event_name != 'schedule' && inputs.touch-only != true
+    continue-on-error: true
+    runs-on: macos-latest
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+
+      - name: Test install script
+        run: bash miaosoft/scripts/install/test-install.sh
+
+      - name: ccache
+        uses: ggml-org/ccache-action@v1.2.21
+        with:
+          key: combined-macos-latest-metal
+          max-size: 2G
+
+      - name: Compute version
+        shell: bash
+        run: |
+          echo "BUILD_NUMBER=$(date -u +%y%m%d)"     >> "$GITHUB_ENV"
+          echo "BUILD_DATE=$(date -u +%Y%m%d)"       >> "$GITHUB_ENV"
+          echo "COMMIT_ID_SHORT=${GITHUB_SHA:0:8}"   >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_RPATH='@loader_path' \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+            -DGGML_METAL_EMBED_LIBRARY=ON \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
+            -DLLAMA_BUILD_NUMBER="$BUILD_NUMBER" \
+            -DLLAMA_BUILD_COMMIT="$COMMIT_ID_SHORT" \
+            ${{ env.CMAKE_ARGS }}
+          cmake --build build --config Release -j $(sysctl -n hw.logicalcpu) --target llama-cli llama-server ggml-rpc-server
+
+      - name: Pack artifacts
+        run: |
+          echo "$BUILD_DATE-$COMMIT_ID_SHORT" > build/bin/VERSION
+          cp miaosoft/scripts/install/install.sh build/bin/
+          cp LICENSE build/bin/
+          # zip -y keeps the lib*.dylib version symlinks
+          (cd build/bin && zip -r -y ../../llama-metal-macos-arm64.zip .)
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          path: llama-metal-macos-arm64.zip
+          name: llama-metal-macos-arm64.zip
+
+  # ============================================================
   #  Publish all built archives to Alibaba Cloud OSS
   #  (always runs; HIP/SYCL failures are continue-on-error)
   # ============================================================
@@ -953,6 +1046,8 @@ jobs:
       - hip-vulkan-ubuntu
       - sycl-vulkan-windows
       - sycl-vulkan-ubuntu
+      - metal-macos-arm64
+      - install-script-test
     steps:
       - name: Clone
         uses: actions/checkout@v6
@@ -1023,6 +1118,8 @@ jobs:
       - hip-vulkan-ubuntu
       - sycl-vulkan-windows
       - sycl-vulkan-ubuntu
+      - metal-macos-arm64
+      - install-script-test
     env:
       HF_REPO_ID: "cunba-ai/istation"
       HF_FOLDER_IN_REPO: "llama.cpp"
@@ -1100,6 +1197,8 @@ jobs:
       - hip-vulkan-ubuntu
       - sycl-vulkan-windows
       - sycl-vulkan-ubuntu
+      - metal-macos-arm64
+      - install-script-test
     env:
       MS_REPO_ID: "cunbaai/istation"
       MS_FOLDER_IN_REPO: "llama.cpp"
