@@ -2,9 +2,9 @@
 set -e
 
 # ============================================================
-#  llama.cpp linux install script
+#  llama.cpp linux/macOS install script
 #  reads version from VERSION file in the same directory
-#  copies all files/folders from the script directory to $PREFIX/engine/llama-cpp-linux/{gpu_vendor}/{version}
+#  copies all files/folders from the script directory to $PREFIX/engine/llama-cpp-{linux,macos}/{gpu_vendor}/{version}
 #  writes env vars to
 #    $PREFIX/env/llama/{gpu_vendor}/VERSION   (version number)
 #    $PREFIX/env/llama/{gpu_vendor}/{version}  (env variables)
@@ -40,7 +40,7 @@ while [ $# -gt 0 ]; do
         --help|-h)
             cat << 'HELP'
 ===============================================================
-  llama.cpp Linux Install Script
+  llama.cpp Linux/macOS Install Script
 ===============================================================
 
   Reads version from VERSION file in script directory.
@@ -54,7 +54,7 @@ while [ $# -gt 0 ]; do
     --gpu_vendor=VENDOR     GPU vendor name for GPU selection (required)
 
   FILES INSTALLED TO:
-    {PREFIX}/engine/llama-cpp-linux/{gpu_vendor}/{version}/
+    {PREFIX}/engine/llama-cpp-{linux,macos}/{gpu_vendor}/{version}/
 
   ENVIRONMENT VARIABLES WRITTEN TO {PREFIX}/env/llama/{gpu_vendor}:
     {PREFIX}/env/llama/{gpu_vendor}/VERSION      (version number)
@@ -62,6 +62,7 @@ while [ $# -gt 0 ]; do
 
   EXAMPLES:
     ./install.sh --prefix=/opt/istation --gpu_vendor=nvidia
+    ./install.sh --prefix=/opt/istation --gpu_vendor=apple   (macOS)
     ./install.sh --help
 ===============================================================
 HELP
@@ -93,10 +94,16 @@ fi
 ISTATION_HOME="$PREFIX"
 ENGINE_DIR="$ISTATION_HOME/engine"
 
+# macOS installs under llama-cpp-macos, everything else under llama-cpp-linux
+case "$(uname -s)" in
+    Darwin) ENGINE_NAME="llama-cpp-macos" ;;
+    *)      ENGINE_NAME="llama-cpp-linux" ;;
+esac
+
 # ----------------------------------------------------------
 #  write env variables
 # ----------------------------------------------------------
-TARGET_DIR="$ENGINE_DIR/llama-cpp-linux/$GPU_VENDOR/$VERSION"
+TARGET_DIR="$ENGINE_DIR/$ENGINE_NAME/$GPU_VENDOR/$VERSION"
 STARTUP_CLI="$TARGET_DIR/llama-cli"
 STARTUP_SERVER="$TARGET_DIR/llama-server"
 
@@ -152,7 +159,7 @@ for f in "$SCRIPT_DIR"/*; do
     fname=$(basename "$f")
     # skip the install scripts and VERSION
     case "$fname" in
-        install.sh|install.bat|VERSION) continue ;;
+        install.sh|install.bat|test-install.sh|VERSION) continue ;;
     esac
     if [ -d "$f" ]; then
         DIR_COUNT=$((DIR_COUNT + 1))
